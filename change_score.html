@@ -872,6 +872,8 @@ let totalGrids = 50;
 let debugData = {};
 let selectionMode = 'click';
 let standardAnswerSource = '';
+let missingAnswerGrids = [];
+let draftStandardAnswer = '';
 
 /**
  * ★ 特殊答案規則
@@ -961,46 +963,89 @@ function parseCSVLine(line) {
     values.push(cleanCSVValue(current));
     return values;
 }
-function isStandardAnswerCard(status) {
-    if (!status) return false;
-    for (const c of status) { if (c !== '.' && c !== '=') return false; }
-    return (status.match(/\./g)||[]).length >= 10 && (status.match(/=/g)||[]).length > 0;
-}
 function isAbsentStudent(student) {
     return (student['作答成績'] || '').trim() === '';
+}
+function extractStandardAnswerFromAll(students) {
+    const validStudents = students.filter(s => !isAbsentStudent(s) && (s['學生答案'] || '').length > 0);
+    if (validStudents.length === 0) {
+        return { answer: '', length: 0, validCount: 0, missingGrids: [] };
+    }
+
+    const len = Math.max(...validStudents.map(s => (s['學生答案'] || '').length));
+    const result = [];
+    const missingGrids = [];
+    let validCount = 0;
+
+    for (let i = 0; i < len; i++) {
+        const counts = {};
+        let hasAttempt = false;
+
+        for (const s of validStudents) {
+            const ans = s['學生答案'] || '';
+            const sts = s['作答情形'] || '';
+            const sc = sts[i] || '=';
+            const ac = ans[i] || '=';
+
+            if (sc === '.' && ac !== '=' && ac !== '') {
+                counts[ac] = (counts[ac] || 0) + 1;
+            } else if (sc !== '=' && sc !== '') {
+                hasAttempt = true;
+            }
+        }
+
+        const candidates = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+        if (candidates.length > 0) {
+            result.push(candidates[0][0]);
+            validCount++;
+        } else if (hasAttempt) {
+            result.push('?');
+            missingGrids.push(i + 1);
+        } else {
+            result.push('=');
+        }
+    }
+
+    return { answer: result.join(''), length: len, validCount, missingGrids };
 }
 function parseCSV(text) {
     const lines = text.trim().split('\n');
     csvData = []; standardAnswer = ''; standardAnswerSource = '';
+    missingAnswerGrids = []; draftStandardAnswer = '';
     let headerIndex = -1, headers = [];
     for (let i = 0; i < lines.length; i++) {
         if (lines[i].includes('學生答案')) { headerIndex = i; headers = parseCSVLine(lines[i]); break; }
     }
     if (headerIndex === -1) throw new Error('找不到學生資料，請確認CSV格式');
     const ansIdx = headers.indexOf('學生答案');
-    const stsIdx = headers.indexOf('作答情形');
     const namIdx = headers.indexOf('姓名');
-    const seatIdx = headers.indexOf('座號');
     for (let i = headerIndex + 1; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line || line.startsWith(',,,')) continue;
         const vals = parseCSVLine(line);
         if (vals.length < headers.length) continue;
         const name = cleanCSVValue(vals[namIdx] || '');
-        const answer = cleanCSVValue(vals[ansIdx] || '');
-        const status = cleanCSVValue(vals[stsIdx] || '');
-        const seat = cleanCSVValue(vals[seatIdx] || '');
         if (!name) continue;
         const row = {};
         headers.forEach((h, idx) => { row[h] = vals[idx] || ''; });
         csvData.push(row);
-        if (!standardAnswer && status && isStandardAnswerCard(status)) {
-            standardAnswer = answer;
-            totalGrids = answer.length;
-            standardAnswerSource = `${name}（座號 ${seat}）`;
-        }
     }
-    if (!standardAnswer && csvData.length > 0) totalGrids = csvData[0]['學生答案'].length;
+
+    const extracted = extractStandardAnswerFromAll(csvData);
+    if (extracted.length > 0) {
+        totalGrids = extracted.length;
+    } else if (csvData.length > 0) {
+        totalGrids = Math.max(...csvData.map(r => (r['學生答案'] || '').length), 0);
+    }
+
+    if (extracted.validCount > 0 && extracted.missingGrids.length === 0) {
+        standardAnswer = extracted.answer;
+        draftStandardAnswer = extracted.answer;
+        standardAnswerSource = `自動從全體學生作答情形逐格彙整（共 ${extracted.validCount} 格有效題目）`;
+    } else if (extracted.missingGrids.length > 0) {
+        missingAnswerGrids = extracted.missingGrids;
+        draftStandardAnswer = extracted.answer;
+    }
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1135,10 +1180,15 @@ function handleFile(file) {
             const manualToggle  = document.getElementById('manualAnswerToggle');
             const autoSection   = document.getElementById('autoAnswerSection');
             const codeRef       = document.querySelector('.code-reference');
+            const manualInput   = document.getElementById('manualAnswer');
+            const parseStatusEl = document.getElementById('parseStatus');
             if (standardAnswer) {
+                parseStatusEl.textContent = '成功（已自動彙整標準答案）';
                 document.getElementById('answerPreview').textContent = standardAnswer;
                 document.getElementById('answerLength').textContent  = standardAnswer.length;
                 document.getElementById('answerSource').textContent  = standardAnswerSource;
+                manualInput.value = standardAnswer;
+                document.getElementById('currentLength').textContent = standardAnswer.length;
                 autoSection.style.display = 'block';
                 document.getElementById('nextStep1').disabled = false;
                 manualSection.style.display = 'none';
@@ -1146,9 +1196,23 @@ function handleFile(file) {
                 manualToggle.style.display = 'block';
                 manualToggle.querySelector('a').textContent = '» 手動修改標準答案';
                 document.getElementById('manualAnswerTitle').textContent = '手動修改標準答案：';
-            } else {
+            } else if (missingAnswerGrids.length > 0) {
+                parseStatusEl.textContent = `部分格位無人答對（第 ${missingAnswerGrids.join('、')} 格），請手動補填`;
                 autoSection.style.display = 'none';
-                document.getElementById('manualAnswerTitle').textContent = '⚠️ 沒有找到標準答案卡，請手動輸入：';
+                manualInput.value = draftStandardAnswer;
+                document.getElementById('currentLength').textContent = draftStandardAnswer.length;
+                document.getElementById('manualAnswerTitle').textContent =
+                    `⚠️ 第 ${missingAnswerGrids.join('、')} 格全體皆無人答對（已標記為 ?），請將 ? 改為正確答案（未使用格改為 =）後按「確認標準答案」：`;
+                document.getElementById('nextStep1').disabled = true;
+                manualSection.style.display = 'block';
+                codeRef.style.display = 'block';
+                manualToggle.style.display = 'none';
+            } else {
+                parseStatusEl.textContent = '找不到標準答案，請手動輸入';
+                autoSection.style.display = 'none';
+                manualInput.value = '';
+                document.getElementById('currentLength').textContent = '0';
+                document.getElementById('manualAnswerTitle').textContent = '⚠️ 無法自動提取標準答案（可能全體無人答對或無作答情形），請手動輸入：';
                 document.getElementById('nextStep1').disabled = true;
                 manualSection.style.display = 'block';
                 codeRef.style.display = 'block';
@@ -1174,10 +1238,25 @@ function selectGridsByRange() {
 function setManualAnswer() {
     const answer = cleanCSVValue(document.getElementById('manualAnswer').value);
     if (answer.length !== totalGrids) {
-        showError(`標準答案必須是 ${totalGrids} 個字元，目前 ${answer.length} 個`); return;
+        const msg = `標準答案必須是 ${totalGrids} 個字元，目前 ${answer.length} 個`;
+        showError(msg);
+        showToast('⚠️ ' + msg, 4000);
+        return;
+    }
+    const unresolved = [];
+    for (let i = 0; i < answer.length; i++) {
+        if (answer[i] === '?') unresolved.push(i + 1);
+    }
+    if (unresolved.length > 0) {
+        const msg = `第 ${unresolved.join('、')} 格仍是「?」，請改為正確答案碼（未使用格改為 =）`;
+        showError(msg);
+        showToast('⚠️ ' + msg, 4500);
+        return;
     }
     standardAnswer = answer;
+    missingAnswerGrids = [];
     standardAnswerSource = '手動輸入';
+    document.getElementById('parseStatus').textContent = '成功（已手動確認標準答案）';
     document.getElementById('answerPreview').textContent = standardAnswer;
     document.getElementById('answerLength').textContent  = standardAnswer.length;
     document.getElementById('answerSource').textContent  = standardAnswerSource;
