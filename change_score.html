@@ -980,7 +980,7 @@ function extractStandardAnswerFromAll(students) {
 
     for (let i = 0; i < len; i++) {
         const counts = {};
-        let hasAttempt = false;
+        let attemptCount = 0;
 
         for (const s of validStudents) {
             const ans = s['學生答案'] || '';
@@ -991,7 +991,7 @@ function extractStandardAnswerFromAll(students) {
             if (sc === '.' && ac !== '=' && ac !== '') {
                 counts[ac] = (counts[ac] || 0) + 1;
             } else if (sc !== '=' && sc !== '') {
-                hasAttempt = true;
+                attemptCount++;
             }
         }
 
@@ -999,7 +999,8 @@ function extractStandardAnswerFromAll(students) {
         if (candidates.length > 0) {
             result.push(candidates[0][0]);
             validCount++;
-        } else if (hasAttempt) {
+        } else if (attemptCount / validStudents.length >= 0.15) {
+            // 僅當作答率 >= 15% 才視為「全體無人答對的真實題目」，過濾少數學生誤劃未使用格
             result.push('?');
             missingGrids.push(i + 1);
         } else {
